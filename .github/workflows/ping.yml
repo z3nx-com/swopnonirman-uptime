@@ -1,0 +1,92 @@
+name: uptime-ping
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      force_alert:
+        description: "Send a test alert email regardless of state"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Restore last state
+        uses: actions/cache@v4
+        with:
+          path: uptime-state.json
+          key: uptime-${{ github.run_number }}
+          restore-keys: |
+            uptime-
+
+      - name: Check endpoints
+        id: check
+        run: |
+          prev="unknown"
+          if [ -f uptime-state.json ]; then
+            prev=$(jq -r '.status' uptime-state.json 2>/dev/null || echo unknown)
+          fi
+
+          urls=(
+            "https://swopnonirman.com/"
+            "https://swopnonirman.com/api/health"
+            "https://nri.swopnonirman.com/login"
+          )
+          status="up"
+          details=""
+          for u in "${urls[@]}"; do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 "$u" || echo "000")
+            [ "$code" = "200" ] || status="down"
+            details="${details}${u} -> ${code}\n"
+          done
+
+          jq -n --arg s "$status" --arg d "$(printf '%b' "$details")" \
+            '{status: $s, details: $d, at: now | todate}' > uptime-state.json
+
+          echo "prev=$prev" >> "$GITHUB_OUTPUT"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          { echo "details<<EOF"; printf '%b' "$details"; echo EOF; } >> "$GITHUB_OUTPUT"
+
+      - name: Alert — site DOWN (up→down edge)
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.force_alert == 'true') ||
+          (steps.check.outputs.status == 'down' && steps.check.outputs.prev != 'down')
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+        run: |
+          curl -sS --max-time 30 https://api.resend.com/emails \
+            -H "Authorization: Bearer $RESEND_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -n \
+              --arg details "${{ steps.check.outputs.details }}" \
+              --arg run "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              '{
+                from: "SwopnoNirman Care <care@mail.swopnonirman.com>",
+                to: ["zens2204@gmail.com"],
+                subject: "[SwopnoNirman] 🔴 Site DOWN — uptime check failed",
+                text: ("Uptime monitor detected a failure.\n\n" + $details + "\nRun: " + $run)
+              }')"
+
+      - name: Alert — site RECOVERED (down→up edge)
+        if: >-
+          steps.check.outputs.status == 'up' && steps.check.outputs.prev == 'down'
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+        run: |
+          curl -sS --max-time 30 https://api.resend.com/emails \
+            -H "Authorization: Bearer $RESEND_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -n \
+              --arg run "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              '{
+                from: "SwopnoNirman Care <care@mail.swopnonirman.com>",
+                to: ["zens2204@gmail.com"],
+                subject: "[SwopnoNirman] 🟢 Site RECOVERED",
+                text: ("All uptime checks pass again.\n\nRun: " + $run)
+              }')"
