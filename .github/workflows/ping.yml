@@ -55,7 +55,7 @@ jobs:
 
       - name: Alert — site DOWN (up→down edge)
         if: >-
-          (github.event_name == 'workflow_dispatch' && inputs.force_alert == 'true') ||
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.force_alert == 'true') ||
           (steps.check.outputs.status == 'down' && steps.check.outputs.prev != 'down')
         env:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
